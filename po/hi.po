@@ -6123,6 +6123,12 @@ msgid_plural "{group} · {n} objects"
 msgstr[0] "{group} · {n} ऑब्जेक्ट"
 msgstr[1] "{group} · {n} ऑब्जेक्ट"
 
+#: src/studio/dock.rs
+msgid "{at} of {count} stitch"
+msgid_plural "{at} of {count} stitches"
+msgstr[0] "{at} / {count} स्टिच"
+msgstr[1] "{at} / {count} स्टिच"
+
 #: src/studio/dock.rs src/studio/review.rs src/studio/sew.rs src/studio/trace_ui.rs src/studio/wlan.rs
 msgid "{count} stitch"
 msgid_plural "{count} stitches"

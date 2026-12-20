@@ -6201,6 +6201,13 @@ msgstr[0] "{group} · {n} obiekt"
 msgstr[1] "{group} · {n} obiekty"
 msgstr[2] "{group} · {n} obiektów"
 
+#: src/studio/dock.rs
+msgid "{at} of {count} stitch"
+msgid_plural "{at} of {count} stitches"
+msgstr[0] "{at} z {count} ściegu"
+msgstr[1] "{at} z {count} ściegów"
+msgstr[2] "{at} z {count} ściegów"
+
 #: src/studio/dock.rs src/studio/review.rs src/studio/sew.rs src/studio/trace_ui.rs src/studio/wlan.rs
 msgid "{count} stitch"
 msgid_plural "{count} stitches"

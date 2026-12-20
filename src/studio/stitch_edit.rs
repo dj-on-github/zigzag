@@ -1331,4 +1331,167 @@ mod tests {
             assert!(a.dist(*b + offset) < 0.11, "{a:?} {b:?}");
         }
     }
+
+    /// With one needle point picked, the Stitch panel's header says which
+    /// of the object's stitches it is, in the order they're sewn; with
+    /// none or several, only how many there are.
+    #[test]
+    fn the_stitch_panel_says_which_stitch_is_picked() {
+        let count = |h: &Harness<'_, Studio>| h.state().stitch_header().unwrap().1;
+        let pick = |h: &mut Harness<'_, Studio>, at: &[(usize, usize)]| {
+            h.state_mut().ws.path_edit.selected = at.to_vec();
+            h.run_steps(2);
+        };
+        let (mut h, i) = studio();
+        let total = h.state().ed.design.per_shape[i];
+        let plain = format!("{total} stitches");
+        h.state_mut().run_action(Action::EditStitches);
+        h.run_steps(3);
+        assert_eq!(count(&h), plain);
+
+        // A fill: its underlay, out of sight, is counted before its rows.
+        let marked: Vec<(P, Layer)> = h.state().ed.design.shape_stitches_marked(i)
+            .into_iter().flat_map(|(run, of)| run.into_iter().zip(of)).collect();
+        let (s, k, q) = lone_point(&mut h);
+        let at = marked.iter().position(|(p, l)| *p == q && *l == Layer::Top).unwrap();
+        let n = marked[..=at].iter().filter(|(_, l)| *l != Layer::Travel).count();
+        assert!(n > k + 1, "underlay comes first");
+        { let at = on_screen(&h, q); click(&mut h, at); }
+        assert_eq!(h.state().ws.path_edit.selected, vec![(s, k)]);
+        assert_eq!(count(&h), format!("{n} of {total} stitches"));
+        let drawn = h.output().shapes.iter().any(|c| {
+            matches!(&c.shape, egui::Shape::Text(t) if t.galley.text() == format!("{n} of {total} stitches"))
+        });
+        assert!(drawn, "in the panel's header");
+        pick(&mut h, &[(s, k), (s, k + 1)]);
+        assert_eq!(count(&h), plain, "two picked");
+        let last = points(&mut h).iter().map(Vec::len).enumerate().last().unwrap();
+        pick(&mut h, &[(last.0, last.1 - 1)]);
+        assert_eq!(count(&h), format!("{total} of {total} stitches"));
+
+        // Edited by hand, it's numbered among the stitches kept.
+        let (from, onto) = (on_screen(&h, q), on_screen(&h, q + P::new(3.0, -4.0)));
+        drag(&mut h, from, onto);
+        planned(&mut h);
+        let total = h.state().ed.design.per_shape[i];
+        assert_eq!(count(&h), format!("{} of {total} stitches", at + 1));
+        pick(&mut h, &[]);
+        assert_eq!(count(&h), format!("{total} stitches"));
+    }
+
+    /// An opened machine file's objects are manual stitches: picked with
+    /// Direct Selection, with no mode to go into. Stitches the plan leaves
+    /// out as too short aren't numbered.
+    #[test]
+    fn a_manual_objects_picked_stitch_is_numbered() {
+        let (mut h, _) = studio();
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="20mm" viewBox="0 0 40 20">
+            <path id="line" d="M0 0 L3 0 L6 0 L6.05 0 L9 0 M9.5 0 L12 0 L12.05 0 L15 0" fill="none" stroke="#aa0000"/></svg>"##;
+        assert!(!h.state_mut().run_tool("add_svg", &json!({ "svg": svg, "replace": true })).is_error);
+        h.state_mut().set_selection(&[0]);
+        h.state_mut().run_action(Action::Kind(Kind::Manual));
+        h.state_mut().ws.request_tool(Tool::Direct);
+        planned(&mut h);
+        let total = h.state().ed.design.per_shape[0];
+        let runs = points(&mut h);
+        let sewn: Vec<P> = sewn(&h, 0).into_iter().flatten().collect();
+        assert_eq!(total, sewn.len());
+        for (s, run) in runs.iter().enumerate() {
+            for (k, q) in run.iter().enumerate() {
+                let Some(n) = sewn.iter().position(|p| p.dist(*q) < 0.01) else {
+                    continue;
+                };
+                h.state_mut().ws.path_edit.selected = vec![(s, k)];
+                h.run_steps(1);
+                assert_eq!(h.state().stitch_header().unwrap().1, format!("{} of {total} stitches", n + 1));
+            }
+        }
+        h.state_mut().ws.path_edit.selected.clear();
+        assert_eq!(h.state().stitch_header().unwrap().1, format!("{total} stitches"));
+    }
+
+    /// A run's outline points are numbered too, by the stitch there, and on
+    /// the same pass of the thread where the line comes back over itself.
+    /// The point clicked is drawn over the others at the same place.
+    #[test]
+    fn a_runs_picked_point_is_numbered_by_the_stitch_there() {
+        let (mut h, _) = studio();
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="20mm" viewBox="0 0 40 20">
+            <path id="line" d="M0 0 L10 0 L20 0 L20 5 L20 0 L10 0 L0 0 L0 10" fill="none" stroke="#aa0000"/></svg>"##;
+        assert!(!h.state_mut().run_tool("add_svg", &json!({ "svg": svg, "replace": true })).is_error);
+        h.state_mut().set_selection(&[0]);
+        h.state_mut().run_action(Action::Kind(Kind::Run));
+        h.state_mut().ws.request_tool(Tool::Direct);
+        h.state_mut().request_fit();
+        planned(&mut h);
+        let sewn: Vec<P> = sewn(&h, 0).into_iter().flatten().collect();
+        let total = h.state().ed.design.per_shape[0];
+        let run = points(&mut h)[0].clone();
+        assert_eq!((run.len(), total), (8, sewn.len()));
+        let mut last = 0;
+        for k in 0..run.len() {
+            h.state_mut().ws.path_edit.selected = vec![(0, k)];
+            h.run_steps(1);
+            let n = h.state().ws.picked_stitch(&h.state().ed).unwrap();
+            assert!(n > last, "point {k}: {n} after {last}");
+            // (Half a stitch off at most.)
+            assert!(sewn[n - 1].dist(run[k]) < 13.0, "point {k}: {:?} for {:?}", sewn[n - 1], run[k]);
+            assert_eq!(h.state().stitch_header().unwrap().1, format!("{n} of {total} stitches"));
+            last = n;
+        }
+        assert_eq!(last, total);
+
+        // Clicked where the line passes twice: the point picked shows.
+        h.state_mut().ws.path_edit.selected.clear();
+        let at = on_screen(&h, run[1]);
+        click(&mut h, at);
+        assert_eq!(h.state().ws.path_edit.selected.len(), 1);
+        let top = h.output().shapes.iter().rev().find_map(|c| match &c.shape {
+            egui::Shape::Rect(r) if r.rect.width() == 6.0 && r.rect.center().distance(at) < 0.5 => Some(r.fill),
+            _ => None,
+        });
+        assert_eq!(top, Some(BLUE), "filled in, not covered");
+    }
+
+    /// A curve among manual stitches, or stitches edited by hand, still
+    /// leaves every point of the line numbered.
+    #[test]
+    fn a_manual_line_with_a_curve_in_it_or_edited_by_hand_is_numbered() {
+        let (mut h, _) = studio();
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="20mm" viewBox="0 0 40 20">
+            <path id="line" d="M0 0 L3 0 L6 0 C6 6 12 6 12 0 L15 0 L12 0 L12 3" fill="none" stroke="#aa0000"/></svg>"##;
+        assert!(!h.state_mut().run_tool("add_svg", &json!({ "svg": svg, "replace": true })).is_error);
+        h.state_mut().set_selection(&[0]);
+        h.state_mut().run_action(Action::Kind(Kind::Manual));
+        h.state_mut().ws.request_tool(Tool::Direct);
+        planned(&mut h);
+        assert!(h.state_mut().editable_path().unwrap()[0].anchors.iter().any(|a| a.has_handles()));
+        let numbered = |h: &mut Harness<'_, Studio>| {
+            let sewn: Vec<P> = sewn(h, 0).into_iter().flatten().collect();
+            let run = points(h)[0].clone();
+            assert!(sewn.len() > run.len(), "the curve is sewn in several");
+            let mut last = 0;
+            for (k, q) in run.iter().enumerate() {
+                h.state_mut().ws.path_edit.selected = vec![(0, k)];
+                h.run_steps(1);
+                let n = h.state().ws.picked_stitch(&h.state().ed).unwrap_or_else(|| panic!("point {k} has no number"));
+                assert!(n > last && sewn[n - 1].dist(*q) < 0.2, "point {k}: {n} after {last}");
+                assert_eq!(h.state().stitch_header().unwrap().1, format!("{n} of {} stitches", sewn.len()));
+                last = n;
+            }
+            assert_eq!(last, sewn.len());
+        };
+        numbered(&mut h);
+        // The same stitches kept as edited by hand, picked outside the mode.
+        let (own, origin) = (sewn(&h, 0), h.state().ed.doc.shapes[0].origin);
+        let kept = Stitches::at_origin(&own, origin);
+        let s = h.state_mut();
+        s.ws.edit(&mut s.ed, |d| {
+            d.set_stitches(0, kept);
+            Ok(())
+        }).unwrap();
+        planned(&mut h);
+        assert!(h.state().ed.doc.shapes[0].stitches.is_some() && h.state().stitch_edit_index().is_none());
+        numbered(&mut h);
+    }
 }

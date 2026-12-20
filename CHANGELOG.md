@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- With one needle point picked, the **Stitch** panel says which stitch it
+  is: "560 of 1,226 stitches".
+- A point picked with Direct Selection is drawn over the others at the
+  same place, where one later in the path used to cover it.
 - Couching is sewn as Brother sews it: from each triangle's point the
   needle goes in one straight stitch to the next triangle's point, round
   curves too, without first stitching down where the next triangle's

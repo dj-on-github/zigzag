@@ -311,6 +311,153 @@ impl Workspace {
         true
     }
 
+    /// The one needle point picked, as its number (from 1) among the
+    /// stitches the plan counts for its object (`Design::per_shape`):
+    /// underlay is counted even while it's out of sight. `None` unless one
+    /// object is selected and one of its needle points is picked: with its
+    /// stitches being edited, or an object that's manual stitches, whose
+    /// outline is its needle points. For a point of a run's outline, or of
+    /// manual stitches with curves, the stitch there (`stitch_of_outline`).
+    pub fn picked_stitch(&self, ed: &Editor) -> Option<usize> {
+        let &[(s, k)] = &self.path_edit.selected[..] else {
+            return None;
+        };
+        let &[i] = &ed.sel_indices()[..] else {
+            return None;
+        };
+        let shape = &ed.doc.shapes[i];
+        if self.path_edit.points_of != Some(shape.uid) {
+            return None;
+        }
+        // The points counted, in the order they're sewn, and how many of
+        // them there are up to the one picked.
+        let mut counted: Vec<P> = Vec::new();
+        let mut upto = None;
+        if shape.stitches.is_none() && shape.params.kind == Some(Kind::Manual) {
+            let (_, path) = self.path_edit.outlines.get(&shape.uid)?;
+            for (t, sp) in path.as_ref()?.iter().enumerate() {
+                // (A curve is sewn in more points than it has here.)
+                if sp.anchors.iter().any(Anchor::has_handles) {
+                    return self.stitch_of_outline(ed, i, (s, k));
+                }
+                if t == s && k < sp.anchors.len() {
+                    upto = Some(counted.len() + k + 1);
+                }
+                counted.extend(sp.anchors.iter().map(|a| a.p));
+                // (Sewn back to where it began.)
+                counted.extend(sp.anchors.first().filter(|_| sp.closed).map(|a| a.p));
+            }
+        } else if self.stitch_edit_index(ed).is_none() {
+            // (Or manual stitches edited by hand, picked by their outline.)
+            let line = matches!(shape.params.kind, Some(Kind::Run | Kind::Manual));
+            return line.then(|| self.stitch_of_outline(ed, i, (s, k))).flatten();
+        } else {
+            let (_, shown) = self.view_tools.stitch_edit.as_ref()?.path.as_ref()?;
+            let &(run, from, to) = shown.sections.get(s)?;
+            for (r, (pts, layers)) in shown.runs.iter().zip(&shown.layers).enumerate() {
+                for (at, (&q, &layer)) in pts.iter().zip(layers).enumerate() {
+                    // (The plan doesn't count the thread it carries under
+                    // an object, but edited stitches are sewn and counted
+                    // as they are, all of them.)
+                    if shape.stitches.is_none() && layer == Layer::Travel {
+                        continue;
+                    }
+                    counted.push(q);
+                    if (r, at) == (run, from + k) && at < to {
+                        upto = Some(counted.len());
+                    }
+                }
+            }
+        }
+        let upto = upto?;
+        let total = ed.design.per_shape.get(i).copied().unwrap_or(0);
+        if counted.len() <= total || !ed.plan_is_current() {
+            return (upto <= total).then_some(upto);
+        }
+        // Stitches too short to sew were left out of the plan: count the
+        // ones that are in it.
+        let mut sewn = ed.design.shape_stitches(i).into_iter().flatten().peekable();
+        let n = counted[..upto]
+            .iter()
+            .filter(|q| sewn.next_if(|p| p.dist(**q) < 0.11).is_some())
+            .count();
+        Some(n.max(1))
+    }
+
+    /// The number of the stitch of object `i`, a run or manual stitches with
+    /// curves among them, at point `(s, k)` of its outline. The stitches are
+    /// made along the outline, not from point to point, so it's the nearest one to the point on the same
+    /// pass of the thread: the outline and the stitches are followed side
+    /// by side, as a line that comes back by itself has others as near.
+    fn stitch_of_outline(&self, ed: &Editor, i: usize, (s, k): (usize, usize)) -> Option<usize> {
+        // How much further along the thread than the outline's own step the
+        // next point's stitch is looked for (0.1 mm), and what being a unit
+        // off that step counts for beside a unit away from the point.
+        const SLACK: f64 = 30.0;
+        const OFF_STEP: f64 = 0.1;
+        let (_, path) = self.path_edit.outlines.get(&ed.doc.shapes.get(i)?.uid)?;
+        let path = path.as_ref()?;
+        let picked = path.get(s)?.anchors.get(k)?.p;
+        let outline: Vec<P> = path.iter().flat_map(|sp| &sp.anchors).map(|a| a.p).collect();
+        // How far it is along the outline to each point from the one before.
+        let mut steps: Vec<f64> = Vec::with_capacity(outline.len());
+        for sp in path.iter() {
+            steps.push(steps.len().checked_sub(1).map_or(0.0, |l| outline[l].dist(outline[l + 1])));
+            for (a, w) in sp.anchors.windows(2).enumerate() {
+                steps.push(if w[0].h_out == w[0].p && w[1].h_in == w[1].p {
+                    w[0].p.dist(w[1].p)
+                } else {
+                    crate::bezier::sample(&sp.cubic(a, a + 1), 16).windows(2).map(|l| l[0].dist(l[1])).sum()
+                });
+            }
+        }
+        let upto = path[..s].iter().map(|sp| sp.anchors.len()).sum::<usize>() + k;
+        let mut sewn: Vec<P> = ed
+            .design
+            .shape_stitches_marked(i)
+            .into_iter()
+            .flat_map(|(run, layers)| run.into_iter().zip(layers))
+            .filter(|(_, layer)| *layer != Layer::Travel)
+            .map(|(p, _)| p)
+            .collect();
+        let (first, last) = (*outline.first()?, *outline.last()?);
+        let (start, end) = (*sewn.first()?, *sewn.last()?);
+        // (Sewn from its other end: followed from there.)
+        let turned = start.dist(last) + end.dist(first) < start.dist(first) + end.dist(last);
+        if turned {
+            sewn.reverse();
+        }
+        let mut at = 0;
+        for j in 1..=upto {
+            let step = steps[j];
+            let (mut gone, mut best) = (0.0, (f64::INFINITY, at));
+            for n in at..sewn.len() {
+                if n > at {
+                    gone += sewn[n].dist(sewn[n - 1]);
+                }
+                let cost = sewn[n].dist(outline[j]) + OFF_STEP * (gone - step).abs();
+                if cost < best.0 {
+                    best = (cost, n);
+                }
+                if gone > step + SLACK {
+                    break;
+                }
+            }
+            at = best.1;
+        }
+        // (Lines sewn in another order than the outline has them, or from
+        // somewhere along it: the nearest stitch of all.)
+        let (nearest, d) = sewn
+            .iter()
+            .map(|p| p.dist(picked))
+            .enumerate()
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        if sewn[at].dist(picked) > d + SLACK {
+            at = nearest;
+        }
+        Some(if turned { sewn.len() - at } else { at + 1 })
+    }
+
     /// Hand the point tools the underlay and the thread carried under the
     /// object with the stitching on top, or the stitching on top alone.
     pub fn show_stitch_underlay(&mut self, all: bool) {
