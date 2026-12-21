@@ -203,8 +203,6 @@ pub fn like(old: &[P], new: &[P]) -> Vec<usize> {
 
 pub const BLUE: Color32 = Color32::from_rgb(40, 140, 255);
 
-/// More needle points in view than are drawn one by one: zoomed that far
-/// out they'd be a blot, and the thread is drawn alone.
 /// A needle point's number among its object's stitches, from 1, and
 /// whether it's only an estimate: the stitch nearest a point of an outline
 /// the stitches are made along (a run's), not a needle point itself.
@@ -222,6 +220,8 @@ impl std::fmt::Display for StitchNumber {
     }
 }
 
+/// More needle points in view than are drawn one by one: zoomed that far
+/// out they'd be a blot, and the thread is drawn alone.
 pub const MAX_DOTS: usize = 4000;
 
 /// How long the pointer rests on a point before its stitch number shows
