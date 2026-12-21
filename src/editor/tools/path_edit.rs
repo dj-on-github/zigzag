@@ -38,6 +38,13 @@ pub struct PathEdit {
     pub outlines: std::collections::HashMap<usize, (u64, Option<Arc<BezPath>>)>,
     /// The object whose points `selected` refers to.
     pub points_of: Option<usize>,
+    /// With Direct Selection, the points under the pointer (more than one
+    /// where they're drawn on top of each other) and since when, by the
+    /// window's clock: their stitch numbers show once it has rested there.
+    pub hover_points: Option<(Vec<AnchorRef>, f64)>,
+    /// Those points, the pointer having rested on them long enough, this
+    /// frame: their numbers' box is drawn with the points (which takes it).
+    pub hover_tab: Vec<AnchorRef>,
     /// Selected anchors of that outline. With the Selection tool, the
     /// corners picked by clicking their widgets (a drag rounds just those).
     pub selected: Vec<AnchorRef>,
@@ -2096,6 +2103,41 @@ impl Workspace {
             Glyph::Hollow(false)
         };
         self.want_cursor(cursor);
+        self.note_hover_points(ed, input, rect, path.as_deref(), tol);
+    }
+
+    /// Which points the pointer is on, and whether it has rested there
+    /// long enough for their stitch numbers (`hover_points`, `hover_tab`).
+    fn note_hover_points(&mut self, ed: &Editor, input: &CanvasInput, rect: Rect, path: Option<&BezPath>, tol: f64) {
+        let still = self.drag.is_none() && !self.panning && self.path_edit.drag.is_none();
+        let under: Vec<AnchorRef> = match (input.hover_pos().filter(|_| still), path) {
+            (Some(h), Some(path)) => match self.point_hit(ed, path, self.view.to_design(rect, h), tol) {
+                // (And any drawn on top of it.)
+                Hit::Anchor(a) => {
+                    let at = |(s, k): AnchorRef| self.view.to_screen(rect, path[s].anchors[k].p);
+                    let c = at(a);
+                    all_anchors(path).into_iter().filter(|&b| (at(b) - c).length() <= 3.0).collect()
+                }
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        let now = input.time;
+        let since = match &self.path_edit.hover_points {
+            Some((was, t)) if *was == under => *t,
+            _ => now,
+        };
+        self.path_edit.hover_tab.clear();
+        if under.is_empty() {
+            self.path_edit.hover_points = None;
+        } else if now - since < crate::editor::tools::stitch_edit::HOVER_DELAY {
+            // (Another frame, to see when it's been long enough.)
+            self.repaint = true;
+            self.path_edit.hover_points = Some((under, since));
+        } else {
+            self.path_edit.hover_tab = under.clone();
+            self.path_edit.hover_points = Some((under, since));
+        }
     }
 
     /// Leave the point's selection visible inside a high-contrast outline.

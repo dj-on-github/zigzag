@@ -52,6 +52,35 @@ pub enum Mark {
         /// stick out.
         keep_in: Option<Rect>,
     },
+    /// Words in a filled box that holds a point: a square of `mark` on
+    /// `at`, with as much room on either side of it, then the words to
+    /// its right (or, `leftward`, the square at the box's right end and
+    /// the words to its left). A picked point's stitch number, say.
+    Tab {
+        at: Pos2,
+        leftward: bool,
+        text: String,
+        /// Its font's size, points.
+        size: f32,
+        color: Color32,
+        fill: Color32,
+        mark: Color32,
+    },
+}
+
+/// A [`Mark::Tab`]'s square (points), the room either side of it and at
+/// the words' far end, and the room above and below the words.
+pub const TAB_SQUARE: f32 = 7.0;
+pub const TAB_ROOM: f32 = 6.0;
+pub const TAB_HEIGHT_ROOM: f32 = 8.0;
+
+/// Where a [`Mark::Tab`] of words `size` wide and high is drawn.
+pub fn tab_rect(at: Pos2, leftward: bool, size: Vec2) -> Rect {
+    let h = size.y.max(TAB_SQUARE) + TAB_HEIGHT_ROOM;
+    let w = TAB_ROOM + TAB_SQUARE + TAB_ROOM + size.x + TAB_ROOM;
+    let near = TAB_SQUARE / 2.0 + TAB_ROOM;
+    let x = if leftward { at.x + near - w } else { at.x - near };
+    Rect::from_min_size(Pos2::new(x, at.y - h / 2.0), Vec2::new(w, h))
 }
 
 /// What's drawn over the canvas this frame, in order.
@@ -84,6 +113,20 @@ impl Overlay {
                         out.push(Shape::rect_filled(bg, radius, fill));
                     }
                     out.push(Shape::galley(bg.min + pad / 2.0, galley, color));
+                }
+                Mark::Tab { at, leftward, text, size, color, fill, mark } => {
+                    let galley = layout(text, size, color);
+                    let bg = tab_rect(at, leftward, galley.size());
+                    out.push(Shape::rect_filled(bg, 5.0, fill));
+                    let square = Rect::from_center_size(at, Vec2::splat(TAB_SQUARE));
+                    out.push(Shape::rect_filled(square, 1.0, mark));
+                    let x = if leftward {
+                        bg.min.x + TAB_ROOM
+                    } else {
+                        square.max.x + TAB_ROOM
+                    };
+                    let top = Pos2::new(x, bg.center().y - galley.size().y / 2.0);
+                    out.push(Shape::galley(top, galley, color));
                 }
             }
         }

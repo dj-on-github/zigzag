@@ -9,7 +9,9 @@ use crate::geom::P;
 use epaint::emath::{Pos2, Rect, Vec2};
 use std::sync::Arc;
 use crate::editor::Editor;
-use crate::editor::overlay::Overlay;
+use crate::editor::overlay::{Mark, Overlay};
+use crate::bezier::AnchorRef;
+use epaint::emath::Align2;
 use crate::editor::workspace::Workspace;
 use crate::i18n::tr;
 use epaint::{Color32, Shape, Stroke, StrokeKind};
@@ -203,7 +205,47 @@ pub const BLUE: Color32 = Color32::from_rgb(40, 140, 255);
 
 /// More needle points in view than are drawn one by one: zoomed that far
 /// out they'd be a blot, and the thread is drawn alone.
+/// A needle point's number among its object's stitches, from 1, and
+/// whether it's only an estimate: the stitch nearest a point of an outline
+/// the stitches are made along (a run's), not a needle point itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StitchNumber {
+    pub at: usize,
+    pub estimate: bool,
+}
+
+impl std::fmt::Display for StitchNumber {
+    /// "151", or "≈151" for an estimate; thousands set apart.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mark = if self.estimate { "≈" } else { "" };
+        write!(f, "{mark}{}", crate::editor::units::fmt_int(self.at))
+    }
+}
+
 pub const MAX_DOTS: usize = 4000;
+
+/// How long the pointer rests on a point before its stitch number shows
+/// (seconds), and how many numbers a box lists of points drawn on top of
+/// each other before it says how many more.
+pub const HOVER_DELAY: f64 = 0.6;
+const MOST_LISTED: usize = 3;
+/// The stitch number tabs' words, their box, and the room round them.
+const TAB_TEXT: f32 = 13.0;
+const TAB_BLUE: Color32 = Color32::from_rgb(10, 100, 215);
+const LABEL_PAD: Vec2 = Vec2::new(12.0, 6.0);
+
+/// About how much room `text` takes in the tabs' words (laid out only
+/// when drawn): enough to tell where a box would cover points.
+fn text_size(text: &str) -> Vec2 {
+    Vec2::new(text.chars().count() as f32 * TAB_TEXT * 0.6, TAB_TEXT * 1.25)
+}
+
+/// How many of the points drawn (`dots`) a box at `r` would cover, a
+/// point's own square counted, not the one at `c` it's for.
+fn cover(dots: &[Pos2], r: Rect, c: Pos2) -> usize {
+    let r = r.expand(3.0);
+    dots.iter().filter(|d| (**d - c).length() > 3.0 && r.contains(**d)).count()
+}
 
 /// Whether `tool` edits needle points while an object's stitches are
 /// being edited (another tool in hand leaves the mode).
@@ -318,10 +360,31 @@ impl Workspace {
     /// stitches being edited, or an object that's manual stitches, whose
     /// outline is its needle points. For a point of a run's outline, or of
     /// manual stitches with curves, the stitch there (`stitch_of_outline`).
-    pub fn picked_stitch(&self, ed: &Editor) -> Option<usize> {
-        let &[(s, k)] = &self.path_edit.selected[..] else {
+    pub fn picked_stitch(&self, ed: &Editor) -> Option<StitchNumber> {
+        let &[a] = &self.path_edit.selected[..] else {
             return None;
         };
+        self.stitch_number(ed, a)
+    }
+
+    /// Point `(s, k)` of the points shown, as `picked_stitch` numbers it,
+    /// picked or not (the one under the pointer, say).
+    pub fn stitch_number(&self, ed: &Editor, a: AnchorRef) -> Option<StitchNumber> {
+        self.number_of(ed, a, false)
+    }
+
+    /// Every stitch at point `a`, in order: its own, and where it's the
+    /// first point of a closed outline of manual stitches, the stitch that
+    /// sews back to it at the end as well.
+    pub fn stitch_numbers(&self, ed: &Editor, a: AnchorRef) -> Vec<StitchNumber> {
+        [false, true].into_iter().filter_map(|closing| self.number_of(ed, a, closing)).collect()
+    }
+
+    /// `stitch_number`, or (`closing`) the stitch back to the first point
+    /// of a closed outline of manual stitches.
+    fn number_of(&self, ed: &Editor, (s, k): AnchorRef, closing: bool) -> Option<StitchNumber> {
+        let exact = |at| StitchNumber { at, estimate: false };
+        let near = |at| StitchNumber { at, estimate: true };
         let &[i] = &ed.sel_indices()[..] else {
             return None;
         };
@@ -338,19 +401,24 @@ impl Workspace {
             for (t, sp) in path.as_ref()?.iter().enumerate() {
                 // (A curve is sewn in more points than it has here.)
                 if sp.anchors.iter().any(Anchor::has_handles) {
-                    return self.stitch_of_outline(ed, i, (s, k));
+                    return self.stitch_of_outline(ed, i, (s, k)).map(near);
                 }
-                if t == s && k < sp.anchors.len() {
+                if t == s && !closing && k < sp.anchors.len() {
                     upto = Some(counted.len() + k + 1);
                 }
                 counted.extend(sp.anchors.iter().map(|a| a.p));
                 // (Sewn back to where it began.)
                 counted.extend(sp.anchors.first().filter(|_| sp.closed).map(|a| a.p));
+                if t == s && closing && k == 0 && sp.closed {
+                    upto = Some(counted.len());
+                }
             }
+        } else if closing {
+            return None;
         } else if self.stitch_edit_index(ed).is_none() {
             // (Or manual stitches edited by hand, picked by their outline.)
             let line = matches!(shape.params.kind, Some(Kind::Run | Kind::Manual));
-            return line.then(|| self.stitch_of_outline(ed, i, (s, k))).flatten();
+            return line.then(|| self.stitch_of_outline(ed, i, (s, k))).flatten().map(near);
         } else {
             let (_, shown) = self.view_tools.stitch_edit.as_ref()?.path.as_ref()?;
             let &(run, from, to) = shown.sections.get(s)?;
@@ -372,7 +440,7 @@ impl Workspace {
         let upto = upto?;
         let total = ed.design.per_shape.get(i).copied().unwrap_or(0);
         if counted.len() <= total || !ed.plan_is_current() {
-            return (upto <= total).then_some(upto);
+            return (upto <= total).then_some(exact(upto));
         }
         // Stitches too short to sew were left out of the plan: count the
         // ones that are in it.
@@ -381,7 +449,7 @@ impl Workspace {
             .iter()
             .filter(|q| sewn.next_if(|p| p.dist(**q) < 0.11).is_some())
             .count();
-        Some(n.max(1))
+        Some(exact(n.max(1)))
     }
 
     /// The number of the stitch of object `i`, a run or manual stitches with
@@ -456,6 +524,107 @@ impl Workspace {
             at = nearest;
         }
         Some(if turned { sewn.len() - at } else { at + 1 })
+    }
+
+    /// The stitch numbers by the points, with Direct Selection: the one
+    /// point picked has a tab that holds it, with its number; the points
+    /// the pointer has rested on (`hover_tab`) a box beside them with
+    /// theirs, as well, so the two can be compared. Neither with more than
+    /// one point picked, while anything's dragged, nor zoomed out so far
+    /// that there are too many points to draw. Each is put where it covers
+    /// the fewest other points.
+    pub fn draw_stitch_tabs(&mut self, ed: &mut Editor, overlay: &mut Overlay, rect: Rect) {
+        let hovered = std::mem::take(&mut self.path_edit.hover_tab);
+        if self.drag.is_some()
+            || self.path_edit.drag.is_some()
+            || self.window().distorting
+            || self.path_edit.selected.len() > 1
+        {
+            return;
+        }
+        let Some(path) = self.editable_path(ed) else {
+            return;
+        };
+        let view = self.view;
+        let to = |a: AnchorRef| path.get(a.0)?.anchors.get(a.1).map(|a| view.to_screen(rect, a.p));
+        let seen = rect.expand(4.0);
+        let dots: Vec<Pos2> = path
+            .iter()
+            .flat_map(|sp| &sp.anchors)
+            .map(|a| view.to_screen(rect, a.p))
+            .filter(|c| seen.contains(*c))
+            .collect();
+        if dots.len() > MAX_DOTS {
+            return;
+        }
+        // (Kept on the canvas: a place that would stick out is the last
+        // one taken.)
+        let cost = |r: Rect, c: Pos2| cover(&dots, r, c) + if rect.contains_rect(r) { 0 } else { 1_000_000 };
+        if let &[a] = &self.path_edit.selected[..]
+            && let Some(n) = self.stitch_number(ed, a)
+            && let Some(c) = to(a).filter(|c| rect.contains(*c))
+        {
+            let text = n.to_string();
+            let size = text_size(&text);
+            let covered = |leftward| cost(crate::editor::overlay::tab_rect(c, leftward, size), c);
+            // (To the right, as words go, unless that covers more.)
+            let leftward = covered(true) < covered(false);
+            overlay.marks.push(Mark::Tab {
+                at: c,
+                leftward,
+                text,
+                size: TAB_TEXT,
+                color: Color32::WHITE,
+                fill: TAB_BLUE,
+                mark: Color32::WHITE,
+            });
+        }
+        if hovered.is_empty() || hovered == self.path_edit.selected {
+            return;
+        }
+        let Some(c) = hovered.first().and_then(|&a| to(a)) else {
+            return;
+        };
+        let mut numbers: Vec<StitchNumber> = hovered.iter().flat_map(|&a| self.stitch_numbers(ed, a)).collect();
+        numbers.sort_by_key(|n| n.at);
+        numbers.dedup();
+        if numbers.is_empty() {
+            return;
+        }
+        let mut text = numbers.iter().take(MOST_LISTED).map(|n| n.to_string()).collect::<Vec<_>>().join(" · ");
+        if numbers.len() > MOST_LISTED {
+            text += &format!(" +{}", numbers.len() - MOST_LISTED);
+        }
+        let size = text_size(&text) + LABEL_PAD;
+        // Beside the point, a little way off: above and to the right
+        // first (out of the pointer's way), then round it.
+        const GAP: f32 = 10.0;
+        let spots = [
+            (Vec2::new(GAP, -GAP), Align2::LEFT_BOTTOM),
+            (Vec2::new(GAP, 0.0), Align2::LEFT_CENTER),
+            (Vec2::new(0.0, -GAP), Align2::CENTER_BOTTOM),
+            (Vec2::new(-GAP, -GAP), Align2::RIGHT_BOTTOM),
+            (Vec2::new(-GAP, 0.0), Align2::RIGHT_CENTER),
+            (Vec2::new(GAP, GAP), Align2::LEFT_TOP),
+            (Vec2::new(0.0, GAP), Align2::CENTER_TOP),
+            (Vec2::new(-GAP, GAP), Align2::RIGHT_TOP),
+        ];
+        // (The first of the ones that cover fewest.)
+        let Some(&(off, anchor)) = spots.iter().min_by_key(|(off, anchor)| cost(anchor.anchor_size(c + *off, size), c))
+        else {
+            return;
+        };
+        overlay.marks.push(Mark::Label {
+            at: c + off,
+            anchor,
+            text,
+            size: TAB_TEXT,
+            color: Color32::WHITE,
+            fill: TAB_BLUE,
+            pad: LABEL_PAD,
+            radius: 5.0,
+            keep_in: Some(rect),
+        });
     }
 
     /// Hand the point tools the underlay and the thread carried under the

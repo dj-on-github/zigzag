@@ -6247,13 +6247,14 @@ impl Studio {
             .map(|&j| self.ed.design.per_shape.get(j).copied().unwrap_or(0))
             .sum();
         // (The count as `fmt_int` writes it: "12,480". With one needle point
-        // picked, which stitch it is: "560 of 12,480 stitches".)
+        // picked, which stitch it is: "560 of 12,480 stitches", or
+        // "≈560 of …" where it's the stitch nearest a point of an outline.)
         let count = match self.ws.picked_stitch(&self.ed) {
             Some(at) => trn!(
                 "{at} of {count} stitch",
                 "{at} of {count} stitches",
                 n = stitches,
-                at = fmt_int(at),
+                at = at.to_string(),
                 count = fmt_int(stitches)
             ),
             None => trn!("{count} stitch", "{count} stitches", n = stitches, count = fmt_int(stitches)),

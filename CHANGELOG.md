@@ -4,6 +4,11 @@
 
 - With one needle point picked, the **Stitch** panel says which stitch it
   is: "560 of 1,226 stitches".
+- The picked point has a tab on the canvas with its stitch number, and a
+  point the pointer rests on shows its number beside it, to compare.
+  Points on top of each other list every number. A run's outline point
+  isn't a needle point: its number, the stitch nearest it, is marked
+  "≈560", in the panel too.
 - A point picked with Direct Selection is drawn over the others at the
   same place, where one later in the path used to cover it.
 - Couching is sewn as Brother sews it: from each triangle's point the

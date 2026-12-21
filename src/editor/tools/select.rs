@@ -1093,6 +1093,9 @@ impl Workspace {
         ) || (self.tool == Tool::Pen && self.view_tools.pen.is_empty())
         {
             self.draw_path_edit(ed, overlay, rect);
+            if self.tool == Tool::Direct {
+                self.draw_stitch_tabs(ed, overlay, rect);
+            }
         } else if self.tool == Tool::Select {
             self.draw_select_corners(ed, overlay, rect);
         }

@@ -1432,11 +1432,13 @@ mod tests {
         for k in 0..run.len() {
             h.state_mut().ws.path_edit.selected = vec![(0, k)];
             h.run_steps(1);
-            let n = h.state().ws.picked_stitch(&h.state().ed).unwrap();
+            let picked = h.state().ws.picked_stitch(&h.state().ed).unwrap();
+            let n = picked.at;
+            assert!(picked.estimate, "a run's outline point isn't a needle point");
             assert!(n > last, "point {k}: {n} after {last}");
             // (Half a stitch off at most.)
             assert!(sewn[n - 1].dist(run[k]) < 13.0, "point {k}: {:?} for {:?}", sewn[n - 1], run[k]);
-            assert_eq!(h.state().stitch_header().unwrap().1, format!("{n} of {total} stitches"));
+            assert_eq!(h.state().stitch_header().unwrap().1, format!("≈{n} of {total} stitches"));
             last = n;
         }
         assert_eq!(last, total);
@@ -1451,6 +1453,9 @@ mod tests {
             _ => None,
         });
         assert_eq!(top, Some(BLUE), "filled in, not covered");
+        // Its tab has the number, marked as found along the line.
+        let n = h.state().ws.picked_stitch(&h.state().ed).unwrap();
+        assert!(canvas_text(&h, at).contains(&format!("≈{}", n.at)), "{:?}", canvas_text(&h, at));
     }
 
     /// A curve among manual stitches, or stitches edited by hand, still
@@ -1474,9 +1479,11 @@ mod tests {
             for (k, q) in run.iter().enumerate() {
                 h.state_mut().ws.path_edit.selected = vec![(0, k)];
                 h.run_steps(1);
-                let n = h.state().ws.picked_stitch(&h.state().ed).unwrap_or_else(|| panic!("point {k} has no number"));
+                let picked = h.state().ws.picked_stitch(&h.state().ed).unwrap_or_else(|| panic!("point {k} has no number"));
+                let n = picked.at;
+                assert!(picked.estimate, "found along the line");
                 assert!(n > last && sewn[n - 1].dist(*q) < 0.2, "point {k}: {n} after {last}");
-                assert_eq!(h.state().stitch_header().unwrap().1, format!("{n} of {} stitches", sewn.len()));
+                assert_eq!(h.state().stitch_header().unwrap().1, format!("≈{n} of {} stitches", sewn.len()));
                 last = n;
             }
             assert_eq!(last, sewn.len());
@@ -1493,5 +1500,152 @@ mod tests {
         planned(&mut h);
         assert!(h.state().ed.doc.shapes[0].stitches.is_some() && h.state().stitch_edit_index().is_none());
         numbered(&mut h);
+    }
+
+    /// The numbers written on the canvas within a tab's reach of `near`
+    /// (not the object's name, say).
+    fn canvas_text(h: &Harness<'_, Studio>, near: Pos2) -> Vec<String> {
+        let rect = h.state().ws.canvas_rect;
+        h.output()
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t)
+                    if rect.contains(t.pos)
+                        && t.pos.distance(near) < 80.0
+                        && t.galley.text().chars().all(|c| c.is_ascii_digit() || " ,·≈+".contains(c)) =>
+                {
+                    Some(t.galley.text().to_string())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A needle point picked has a tab with its number, which holds the
+    /// point in a white square; not while it's dragged (it comes back,
+    /// renumbered, when it's let go), nor with two points picked.
+    #[test]
+    fn a_picked_stitch_has_a_tab_with_its_number_but_not_while_dragged() {
+        let (mut h, _) = studio();
+        h.state_mut().run_action(Action::EditStitches);
+        h.run_steps(3);
+        let (_, _, q) = lone_point(&mut h);
+        let at = on_screen(&h, q);
+        click(&mut h, at);
+        let n = h.state().ws.picked_stitch(&h.state().ed).unwrap();
+        assert!(!n.estimate, "a needle point");
+        let square = |h: &Harness<'_, Studio>, at: Pos2| {
+            h.output().shapes.iter().any(|c| {
+                matches!(&c.shape, egui::Shape::Rect(r)
+                    if r.rect.width() == 7.0 && r.fill == Color32::WHITE && r.rect.center().distance(at) < 0.5)
+            })
+        };
+        assert_eq!(canvas_text(&h, at), vec![n.at.to_string()]);
+        assert!(square(&h, at));
+        // Rested on, it's no box of its own as well.
+        h.run_steps(60);
+        assert_eq!(canvas_text(&h, at), vec![n.at.to_string()]);
+
+        let picked = h.state().ws.path_edit.selected[0];
+        let beside = (picked.0, if picked.1 > 0 { picked.1 - 1 } else { picked.1 + 1 });
+        h.state_mut().ws.path_edit.selected = vec![picked, beside];
+        h.run_steps(2);
+        assert!(!canvas_text(&h, at).contains(&n.at.to_string()), "two picked");
+        h.state_mut().ws.path_edit.selected = vec![picked];
+        h.run_steps(2);
+        assert!(canvas_text(&h, at).contains(&n.at.to_string()));
+
+        let onto = on_screen(&h, q + P::new(3.0, -4.0));
+        h.hover_at(at);
+        h.run_steps(1);
+        h.drag_at(at);
+        h.run_steps(1);
+        for k in 1..=4 {
+            let now = at + (onto - at) * (k as f32 / 4.0);
+            h.hover_at(now);
+            h.run_steps(1);
+            assert!(!square(&h, now), "no tab while dragged");
+        }
+        h.drop_at(onto);
+        h.run_steps(3);
+        planned(&mut h);
+        let again = h.state().ws.picked_stitch(&h.state().ed).unwrap();
+        assert!(canvas_text(&h, onto).contains(&again.at.to_string()), "{:?}", canvas_text(&h, onto));
+        assert!(square(&h, onto));
+    }
+
+    /// The pointer rested on a point shows its number in a box beside it,
+    /// the picked point's tab staying, to compare; points at the same place
+    /// all have theirs (a closed outline's first, sewn again last). The box
+    /// goes when the pointer leaves the point.
+    #[test]
+    fn a_point_the_pointer_rests_on_shows_its_stitch_number() {
+        let (mut h, _) = studio();
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="20mm" viewBox="0 0 40 20">
+            <path id="square" d="M0 0 L10 0 L10 10 L0 10 Z" fill="none" stroke="#aa0000"/></svg>"##;
+        assert!(!h.state_mut().run_tool("add_svg", &json!({ "svg": svg, "replace": true })).is_error);
+        h.state_mut().set_selection(&[0]);
+        h.state_mut().run_action(Action::Kind(Kind::Manual));
+        h.state_mut().ws.request_tool(Tool::Direct);
+        h.state_mut().request_fit();
+        planned(&mut h);
+        assert_eq!(h.state().ed.design.per_shape[0], 5, "sewn back to the first point");
+        let run = points(&mut h)[0].clone();
+        let at = |h: &Harness<'_, Studio>, k: usize| on_screen(h, run[k]);
+
+        let first = at(&h, 0);
+        h.hover_at(first);
+        h.run_steps(5);
+        assert!(canvas_text(&h, first).is_empty(), "not at once");
+        h.run_steps(40);
+        assert_eq!(canvas_text(&h, first), vec!["1 · 5".to_string()]);
+        let away = first + Vec2::new(-60.0, -60.0);
+        h.hover_at(away);
+        h.run_steps(2);
+        assert!(canvas_text(&h, first).is_empty(), "gone with the pointer");
+
+        let (second, third) = (at(&h, 1), at(&h, 2));
+        click(&mut h, second);
+        assert_eq!(h.state().stitch_header().unwrap().1, "2 of 5 stitches");
+        h.hover_at(third);
+        h.run_steps(45);
+        assert_eq!(canvas_text(&h, second), vec!["2".to_string()], "the picked point's tab");
+        assert_eq!(canvas_text(&h, third), vec!["3".to_string()], "the box beside the point");
+        assert_eq!(h.state().stitch_header().unwrap().1, "2 of 5 stitches", "the panel keeps the picked one");
+    }
+
+    /// Zoomed out so far that a design's points are too many to draw, the
+    /// tab is too; zoomed in on the point, it's back.
+    #[test]
+    fn the_tab_is_hidden_zoomed_out_among_too_many_points() {
+        let (mut h, _) = studio();
+        let mut d = String::from("M0 0");
+        for row in 0..60 {
+            for k in 0..70 {
+                let x = if row % 2 == 0 { k } else { 69 - k } as f64 * 0.5;
+                d += &format!(" L{x} {}", row as f64 * 0.5 + 0.5);
+            }
+        }
+        let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="40mm" viewBox="0 0 40 40">
+            <path id="many" d="{d}" fill="none" stroke="#aa0000"/></svg>"##);
+        assert!(!h.state_mut().run_tool("add_svg", &json!({ "svg": svg, "replace": true })).is_error);
+        h.state_mut().set_selection(&[0]);
+        h.state_mut().run_action(Action::Kind(Kind::Manual));
+        h.state_mut().ws.request_tool(Tool::Direct);
+        h.state_mut().request_fit();
+        planned(&mut h);
+        let run = points(&mut h)[0].clone();
+        assert!(run.len() > zigzag::editor::tools::stitch_edit::MAX_DOTS);
+        let k = run.len() / 2;
+        h.state_mut().ws.path_edit.selected = vec![(0, k)];
+        h.run_steps(2);
+        let n = h.state().ws.picked_stitch(&h.state().ed).unwrap();
+        assert!(!canvas_text(&h, on_screen(&h, run[k])).contains(&n.to_string()), "too many points");
+        let s = h.state_mut();
+        s.ws.view.center = run[k];
+        s.ws.view.scale *= 10.0;
+        h.run_steps(2);
+        assert!(canvas_text(&h, on_screen(&h, run[k])).contains(&n.to_string()), "zoomed in");
     }
 }

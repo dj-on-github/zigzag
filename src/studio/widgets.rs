@@ -82,17 +82,7 @@ pub use zigzag::editor::objects::allowed_kinds;
 #[allow(unused_imports)]
 pub use zigzag::editor::objects::normalize_angle;
 
-pub fn fmt_int(n: usize) -> String {
-    let s = n.to_string();
-    let mut out = String::with_capacity(s.len() + s.len() / 3);
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
-}
+pub use zigzag::editor::units::fmt_int;
 
 /// (`mixed`: see [`crate::theme::check_of`].) Whether it was clicked.
 pub fn underlay_box(ui: &mut egui::Ui, p: &mut Params, label: &str, mixed: bool) -> bool {
